@@ -573,7 +573,7 @@ $("form").addEventListener("submit", async (ev) => {
         j = null;
       }
       const cortado = r === null || r.status >= 500 || r.status === 409 && j?.error === "ticket_in_use";
-      if (cortado && j?.error !== "not_ready" && j?.error !== "queue_unavailable") {
+      if (cortado && j?.error !== "not_ready" && j?.error !== "queue_unavailable" && j?.error !== "secret_in_record") {
         cortadoDesde ||= Date.now();
         if (Date.now() - cortadoDesde < 75e3) {
           salida.replaceChildren(el("p", "estado", "The run stopped on our side. Resuming it where it left off; nothing already sent is sent again. Keep this page open."));
