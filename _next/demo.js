@@ -553,12 +553,24 @@ $("form").addEventListener("submit", async (ev) => {
   salida.focus({ preventScroll: true });
   salida.scrollIntoView({ block: "start" });
   try {
-    const r = await fetch(`${"https://wzkqaxgsqgbokkmxarbd.supabase.co/functions/v1/redloop-api-2"}/demo/run`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind6a3FheGdzcWdib2trbXhhcmJkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NjI2NjgsImV4cCI6MjA5MDAzODY2OH0.peCyWYE2tMC_9hYvG6R6rhniUFkZjGp8qEr9CNf_EgI"}`, apikey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind6a3FheGdzcWdib2trbXhhcmJkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NjI2NjgsImV4cCI6MjA5MDAzODY2OH0.peCyWYE2tMC_9hYvG6R6rhniUFkZjGp8qEr9CNf_EgI" },
-      body: JSON.stringify({ modo: $("modo").value, canario: canario.value.trim(), documento: $("documento").value })
-    });
-    const j = await r.json().catch(() => null);
+    const pedido = { modo: $("modo").value, canario: canario.value.trim(), documento: $("documento").value };
+    let j, reingresos = 0;
+    for (; ; ) {
+      const r = await fetch(`${"https://wzkqaxgsqgbokkmxarbd.supabase.co/functions/v1/redloop-api-2"}/demo/run`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind6a3FheGdzcWdib2trbXhhcmJkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NjI2NjgsImV4cCI6MjA5MDAzODY2OH0.peCyWYE2tMC_9hYvG6R6rhniUFkZjGp8qEr9CNf_EgI"}`, apikey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind6a3FheGdzcWdib2trbXhhcmJkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NjI2NjgsImV4cCI6MjA5MDAzODY2OH0.peCyWYE2tMC_9hYvG6R6rhniUFkZjGp8qEr9CNf_EgI" },
+        body: JSON.stringify(pedido)
+      });
+      j = await r.json().catch(() => null);
+      if (r.status === 409 && j?.error === "ticket_expired" && pedido.turno && reingresos++ < 2) {
+        delete pedido.turno;
+        continue;
+      }
+      if (r.status !== 202 || j?.estado !== "ENCOLADO" || typeof j.turno !== "string") break;
+      pedido.turno = j.turno;
+      salida.replaceChildren(el("p", "estado", `Another run is using the test agent. Yours is queued with ${Number(j.posicion) || 1} ahead and starts by itself. Keep this page open.`));
+      await new Promise((ok) => setTimeout(ok, Math.min(5e3, Math.max(500, Number(j.reintentar_ms) || 1500))));
+    }
     if (!j?.ok) {
       salida.replaceChildren(el("p", "error", j?.message ?? "The demo is unavailable right now. No record was issued."));
       salida.scrollIntoView({ block: "center" });
