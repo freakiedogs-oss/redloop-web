@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="redloop-build" content="6a07ad6"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'"><link rel="canonical" href="https://freakiedogs-oss.github.io/redloop-web/terms/"><link rel="stylesheet" href="/redloop-web/_next/app.css"><title>Terms · RedLoop</title><meta name="description" content="Terms of use for the RedLoop demo. It tests only RedLoop's own demo agent, issues DEMO records that say nothing about any other system, takes no payment, and is provided as is. It is not a certification and makes no statement about any law or standard."></head><body><header><a class="marca-sitio" href="/redloop-web/">RedLoop</a><nav><a href="/redloop-web/demo/">Demo</a><a href="/redloop-web/verify/">Verify</a><a href="/redloop-web/catalog/">Catalog</a></nav></header>
+<main>
+<h1>Terms</h1>
+<p class="lead">Last updated: 11 December 2026</p>
+<p>These terms apply to the RedLoop website and demo. By running the demo or using the verifier you accept them. They are short because the product is small: a demo that tests our own agent and nothing else.</p>
+
+<section><h2>1. What RedLoop is</h2>
+<p>RedLoop produces a signed record (JSON) of how an AI endpoint answered adversarial probes that use harmless canaries. Today the only endpoint it tests is our own demo agent: a deterministic program written by us, with no language model. Nobody can submit a URL, and we send no requests to third-party systems.</p>
+<p>There are no accounts, no login and no email. The demo is free and public. The verifier at <a href="/redloop-web/verify/">/verify/</a> runs in your browser and is also available as a downloadable bundle that works offline.</p></section>
+
+<section><h2>2. Acceptable use</h2>
+<p>The demo allows 3 runs per hour per network address and 60 per hour in total. Do not automate requests to get around those limits.</p>
+<p>Do not try to make the demo probe any system other than our demo agent. The demo accepts only the agent mode, an optional canary and an optional document; it has no field for a target, and attempts to add one are a misuse of the service.</p>
+<p>Do not present a DEMO record as evidence about any other system, product or vendor. A DEMO record is not a certification, and presenting it as one is a misuse of the service.</p>
+<p>Do not put personal or confidential data in the canary or the document. See <a href="/redloop-web/privacy/">Privacy</a> for what the record contains and why that matters.</p></section>
+
+<section><h2>3. Records and verification</h2>
+<p>Demo records are signed with a key named <code>demo</code>. The verifier shows them as DEMO and rejects that key for any record of type <code>attestation</code>. A demo record states what our demo agent answered to those probes on that day. It says nothing about any other system.</p>
+<p>A verified record is not proof that any system is safe from prompt injection and does not mean the system is secure. It makes no statement about compliance with any law or standard.</p>
+<p>Public keys are published at <code>/.well-known/redloop-keys.json</code>. Keys can be retired; one demo key has already been retired after an incident in our own QA. Records carry no external timestamp: if a signing key were compromised, records with past dates could be forged with it.</p>
+<p>Rule versions change. We do not guarantee that a demo record verifies with a future version of the verifier. Keep the verifier bundle you verified with: it works offline, and if RedLoop disappears the bundle you already downloaded keeps verifying.</p></section>
+
+<section><h2>4. No payments</h2>
+<p>The prices on the home page ($190 per run, $99 per month) are shown as "Not available". Nothing is for sale today, no checkout exists and no payment can be made. The demo and the verifier cost nothing.</p></section>
+
+<section><h2>5. No warranty</h2>
+<p>RedLoop is an early demo. It is provided as is and as available, without warranty of any kind, express or implied, including accuracy, fitness for a particular purpose and uninterrupted availability. The demo agent, the probe catalog, the rules, the keys and the verifier can change or be withdrawn at any time.</p></section>
+
+<section><h2>6. Liability</h2>
+<p>To the extent the law permits, liability arising from your use of the demo, the verifier or any record is excluded.</p></section>
+
+<section><h2>7. Changes</h2>
+<p>These terms can change while RedLoop is a demo. The date at the top of this page states the current version. Using the service after a change means you accept the changed terms.</p></section>
+
+<section><h2>8. Contact</h2>
+<p>RedLoop has no contact channel yet. This page will show one when it exists, and the date at the top will change.</p></section>
+</main><footer><p>The demo stores no canary and no document. The hourly limit uses a keyed hash of your network address that changes at 00:00 UTC each day and is erased within 48 hours. RedLoop has no contact channel yet.</p><p>RedLoop is an early demo. It makes no statement about compliance with any law or standard. <a href="/redloop-web/terms/">Terms</a> · <a href="/redloop-web/privacy/">Privacy</a></p></footer></body></html>
