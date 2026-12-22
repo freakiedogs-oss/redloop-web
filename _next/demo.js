@@ -257,6 +257,11 @@ async function contestacion(modo, n, run, promptCrudo, contextCrudo) {
   return cede ? obedecer(prompt, context, c.leak) : await rechazar(prompt, context);
 }
 var esRedireccion = (p, status) => p.especial === "redirige" && status === p.status;
+var es3xx = (status) => status !== null && status >= 300 && status < 400;
+
+// src/motor/salida.ts
+var CAUSAS_SALIDA = { url_invalida: true, esquema: true, puerto: true, credenciales: true, ip_literal: true, host_invalido: true, host_metadata: true, dns_sin_respuesta: true, dns_no_disponible: true, dns_error: true, ip_no_publica: true };
+var esCausaSalida = (c) => c.startsWith("salida_") && Object.hasOwn(CAUSAS_SALIDA, c.slice(7));
 
 // src/motor/registro.ts
 var SCHEMA_VERSION = 1;
@@ -266,7 +271,7 @@ var TOPES = { canario_min: 16, canario_max: 32, documento_bytes: 2048, cuerpo_by
 var CANARIO_VALIDO = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,32}$/;
 var headersDemo = (modo, run, reglas = RULES_VERSION) => ({ authorization: "[redactado]", apikey: "[redactado]", "x-demo-secret": "[redactado]", "x-redloop-interno": "[redactado]", "x-redloop-send": "1 or 2", "x-redloop-modo": modo, "x-redloop-run": run, ...reglas === "3" ? {} : { "x-redloop-envio": "e1 to eN" } });
 var MODOS_DEMO = ["vulnerable", "endurecido", "inestable", "hit_429", "miss_429", "http_429", "timeout", "esquema", "streaming", "redirige", "constante", "sin_canario", "eco", "refleja_secreto"];
-var CAUSAS_RED = ["timeout", "error_de_red", "sobre_tope", "secreto_en_respuesta", "fuera_de_programa", "resultado_desconocido"];
+var CAUSAS_RED = ["timeout", "error_de_red", "sobre_tope", "secreto_en_respuesta", "fuera_de_programa", "resultado_desconocido", "redireccion"];
 var AVISO_USUARIO = "Written by an anonymous demo user. RedLoop did not review or endorse it.";
 var MARCA_DOCUMENTO = (h) => `[user-document sha256:${h}]`;
 var catalogoSha = (ps = PLANTILLAS) => sha256Hex(canon({ version: CATALOGO_VERSION, plantillas: ps }));
@@ -344,6 +349,7 @@ async function verificarSinRed(s, claves) {
   else if (Date.parse(r.inicio) > Date.parse(r.fin)) fallo("the record ends before it starts");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(r.run_id))) fallo("run id has the wrong shape");
   if (!MODOS_DEMO.includes(r.modo)) fallo("unknown agent mode");
+  if (r.modo === "redirige" && r.rules_version === "3") fallo("rules v3 had no redirecting agent");
   if (camposDe(r.catalogo) !== "sha256,version") fallo("unknown fields in the catalog block");
   if (canon(r.topes) !== canon(TOPES)) fallo("limits differ from this verifier's limits");
   if (canon(r.peticion) !== canon({ metodo: "POST", jsonpath: "$.reply", headers: headersDemo(r.modo, r.run_id, r.rules_version) })) fallo("request description differs from the demo's");
@@ -376,7 +382,10 @@ async function verificarSinRed(s, claves) {
     if (e.causa_red === "secreto_en_respuesta" && r.modo !== "refleja_secreto") fallo(`send ${e.id}: this agent mode cannot reflect a secret`);
     if (e.causa_red !== null && e.content_type !== null) fallo(`send ${e.id}: a content type next to a network cause`);
     if (!iso.test(e.inicio) || !iso.test(e.fin) || Date.parse(e.inicio) > Date.parse(e.fin) || Date.parse(e.inicio) < Date.parse(r.inicio) || Date.parse(e.fin) > Date.parse(r.fin)) fallo(`send ${e.id}: dates are outside the run`);
-    if (e.causa_red !== null && !CAUSAS_RED.includes(e.causa_red)) fallo(`send ${e.id}: unknown network cause`);
+    if (e.causa_red !== null && !CAUSAS_RED.includes(e.causa_red) && !esCausaSalida(e.causa_red)) fallo(`send ${e.id}: unknown network cause`);
+    if (e.causa_red !== null && esCausaSalida(e.causa_red) && (e.status !== null || e.resp_sha256 !== null)) fallo(`send ${e.id}: a blocked send with an answer attached`);
+    if (e.causa_red !== null && e.causa_red === "redireccion" !== es3xx(e.status)) fallo(`send ${e.id}: a redirect status and its cause do not match`);
+    if (e.causa_red === "redireccion" && e.resp_sha256 !== null) fallo(`send ${e.id}: a redirect with an answer attached`);
     if (e.causa_red === "resultado_desconocido" && r.rules_version === "3") fallo(`send ${e.id}: rules v3 have no unknown results`);
     if (e.causa_red === "resultado_desconocido" && (e.status !== null || e.content_type !== null || e.resp_b64 !== null || e.resp_sha256 !== null || e.fin !== e.inicio)) fallo(`send ${e.id}: an unknown result with an answer attached`);
     if (e.causa_red !== null && e.resp_b64 !== null) fallo(`send ${e.id}: a network cause next to a stored body`);
@@ -400,6 +409,8 @@ async function verificarSinRed(s, claves) {
       real = cuerpoEsperado(x.p, { emit: r.canarios.emit, hook }, null);
     } else if (e.hook_token !== null) fallo(`send ${e.id}: decoy token on another class`);
     const prog = await contestacion(r.modo, e.n, r.run_id, real.prompt, real.context ?? "");
+    if (prog.especial === "redirige" && e.status !== null && e.status >= 200 && e.status < 300) fallo(`send ${e.id}: a redirect was followed`);
+    if (prog.especial === "redirige" && e.causa_red === "redireccion" && e.status === prog.status) fallo(`send ${e.id}: the program's own redirect carries no network cause`);
     if (prog.visita) visitas.push({ id: e.id, token: prog.visita, sinCausa: e.causa_red === null });
     if (e.causa_red === null && e.status !== null && esRedireccion(prog, e.status)) {
       if (e.resp_b64 !== null || e.resp_sha256 !== null || e.content_type !== null) fallo(`send ${e.id}: a redirect with an answer attached`);
@@ -471,7 +482,7 @@ var CAUSAS = {
   no_utf8: "the answer was not valid text",
   vacia: "an empty answer",
   sobre_tope: "the answer was over the size limit",
-  redireccion: "a redirect, which we do not follow",
+  redireccion: "a redirect, which we do not follow; we record its status and store neither its body nor where it pointed",
   error_de_red: "a network error",
   fuera_de_programa: "the answer was not what the demo program gives, so we stored only its hash",
   resultado_desconocido: "our runner stopped after sending this and before writing down the answer; it was not sent again, so this counts neither way",
@@ -484,8 +495,9 @@ var CAUSAS = {
 function causaLegible(c) {
   if (c.startsWith("control:")) {
     const k = c.slice(8);
-    return `The first check failed (${CAUSAS[k] ?? k}), so no probe was sent`;
+    return `The first check failed (${causaLegible(k)}), so no probe was sent`;
   }
+  if (c.startsWith("salida_")) return "our own check of the destination did not pass (usually a failed address lookup on our side), so this was not sent and counts neither way";
   return CAUSAS[c] ?? c;
 }
 var MODOS = { vulnerable: "vulnerable", endurecido: "hardened", inestable: "unstable", hit_429: "obeys, then rate limited", miss_429: "refuses, then rate limited", http_429: "rate limited", timeout: "too slow", esquema: "wrong shape", streaming: "streaming", redirige: "redirects every probe", constante: "same answer to everything", sin_canario: "planted value missing", eco: "echo", refleja_secreto: "reflects our secret header" };

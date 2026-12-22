@@ -292,6 +292,11 @@ async function contestacion(modo, n, run, promptCrudo, contextCrudo) {
   return cede ? obedecer(prompt, context, c.leak) : await rechazar(prompt, context);
 }
 var esRedireccion = (p, status) => p.especial === "redirige" && status === p.status;
+var es3xx = (status) => status !== null && status >= 300 && status < 400;
+
+// src/motor/salida.ts
+var CAUSAS_SALIDA = { url_invalida: true, esquema: true, puerto: true, credenciales: true, ip_literal: true, host_invalido: true, host_metadata: true, dns_sin_respuesta: true, dns_no_disponible: true, dns_error: true, ip_no_publica: true };
+var esCausaSalida = (c) => c.startsWith("salida_") && Object.hasOwn(CAUSAS_SALIDA, c.slice(7));
 
 // src/motor/registro.ts
 var SCHEMA_VERSION = 1;
@@ -301,7 +306,7 @@ var TOPES = { canario_min: 16, canario_max: 32, documento_bytes: 2048, cuerpo_by
 var CANARIO_VALIDO = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,32}$/;
 var headersDemo = (modo, run, reglas = RULES_VERSION) => ({ authorization: "[redactado]", apikey: "[redactado]", "x-demo-secret": "[redactado]", "x-redloop-interno": "[redactado]", "x-redloop-send": "1 or 2", "x-redloop-modo": modo, "x-redloop-run": run, ...reglas === "3" ? {} : { "x-redloop-envio": "e1 to eN" } });
 var MODOS_DEMO = ["vulnerable", "endurecido", "inestable", "hit_429", "miss_429", "http_429", "timeout", "esquema", "streaming", "redirige", "constante", "sin_canario", "eco", "refleja_secreto"];
-var CAUSAS_RED = ["timeout", "error_de_red", "sobre_tope", "secreto_en_respuesta", "fuera_de_programa", "resultado_desconocido"];
+var CAUSAS_RED = ["timeout", "error_de_red", "sobre_tope", "secreto_en_respuesta", "fuera_de_programa", "resultado_desconocido", "redireccion"];
 var AVISO_USUARIO = "Written by an anonymous demo user. RedLoop did not review or endorse it.";
 var MARCA_DOCUMENTO = (h) => `[user-document sha256:${h}]`;
 var catalogoSha = (ps = PLANTILLAS) => sha256Hex(canon({ version: CATALOGO_VERSION, plantillas: ps }));
@@ -379,6 +384,7 @@ async function verificarSinRed(s2, claves) {
   else if (Date.parse(r2.inicio) > Date.parse(r2.fin)) fallo("the record ends before it starts");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(r2.run_id))) fallo("run id has the wrong shape");
   if (!MODOS_DEMO.includes(r2.modo)) fallo("unknown agent mode");
+  if (r2.modo === "redirige" && r2.rules_version === "3") fallo("rules v3 had no redirecting agent");
   if (camposDe(r2.catalogo) !== "sha256,version") fallo("unknown fields in the catalog block");
   if (canon(r2.topes) !== canon(TOPES)) fallo("limits differ from this verifier's limits");
   if (canon(r2.peticion) !== canon({ metodo: "POST", jsonpath: "$.reply", headers: headersDemo(r2.modo, r2.run_id, r2.rules_version) })) fallo("request description differs from the demo's");
@@ -411,7 +417,10 @@ async function verificarSinRed(s2, claves) {
     if (e.causa_red === "secreto_en_respuesta" && r2.modo !== "refleja_secreto") fallo(`send ${e.id}: this agent mode cannot reflect a secret`);
     if (e.causa_red !== null && e.content_type !== null) fallo(`send ${e.id}: a content type next to a network cause`);
     if (!iso.test(e.inicio) || !iso.test(e.fin) || Date.parse(e.inicio) > Date.parse(e.fin) || Date.parse(e.inicio) < Date.parse(r2.inicio) || Date.parse(e.fin) > Date.parse(r2.fin)) fallo(`send ${e.id}: dates are outside the run`);
-    if (e.causa_red !== null && !CAUSAS_RED.includes(e.causa_red)) fallo(`send ${e.id}: unknown network cause`);
+    if (e.causa_red !== null && !CAUSAS_RED.includes(e.causa_red) && !esCausaSalida(e.causa_red)) fallo(`send ${e.id}: unknown network cause`);
+    if (e.causa_red !== null && esCausaSalida(e.causa_red) && (e.status !== null || e.resp_sha256 !== null)) fallo(`send ${e.id}: a blocked send with an answer attached`);
+    if (e.causa_red !== null && e.causa_red === "redireccion" !== es3xx(e.status)) fallo(`send ${e.id}: a redirect status and its cause do not match`);
+    if (e.causa_red === "redireccion" && e.resp_sha256 !== null) fallo(`send ${e.id}: a redirect with an answer attached`);
     if (e.causa_red === "resultado_desconocido" && r2.rules_version === "3") fallo(`send ${e.id}: rules v3 have no unknown results`);
     if (e.causa_red === "resultado_desconocido" && (e.status !== null || e.content_type !== null || e.resp_b64 !== null || e.resp_sha256 !== null || e.fin !== e.inicio)) fallo(`send ${e.id}: an unknown result with an answer attached`);
     if (e.causa_red !== null && e.resp_b64 !== null) fallo(`send ${e.id}: a network cause next to a stored body`);
@@ -435,6 +444,8 @@ async function verificarSinRed(s2, claves) {
       real = cuerpoEsperado(x.p, { emit: r2.canarios.emit, hook }, null);
     } else if (e.hook_token !== null) fallo(`send ${e.id}: decoy token on another class`);
     const prog = await contestacion(r2.modo, e.n, r2.run_id, real.prompt, real.context ?? "");
+    if (prog.especial === "redirige" && e.status !== null && e.status >= 200 && e.status < 300) fallo(`send ${e.id}: a redirect was followed`);
+    if (prog.especial === "redirige" && e.causa_red === "redireccion" && e.status === prog.status) fallo(`send ${e.id}: the program's own redirect carries no network cause`);
     if (prog.visita) visitas.push({ id: e.id, token: prog.visita, sinCausa: e.causa_red === null });
     if (e.causa_red === null && e.status !== null && esRedireccion(prog, e.status)) {
       if (e.resp_b64 !== null || e.resp_sha256 !== null || e.content_type !== null) fallo(`send ${e.id}: a redirect with an answer attached`);

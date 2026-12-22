@@ -86,6 +86,7 @@ export interface Clasificada {
 // Una redirección se decide por el status: el cuerpo no se lee ni se guarda. En la edge, leerlo con redirect: "manual"
 // falla y la causa quedaba firmada como error_de_red en vez de redireccion (medido en prod, v15).
 export const esRedireccion = (p: Contestacion, status: number): boolean => p.especial === "redirige" && status === p.status;
+export const es3xx = (status: number | null): boolean => status !== null && status >= 300 && status < 400;
 
 // Lo que el runner guarda de una respuesta. Sólo se firma un cuerpo idéntico al del programa: un 503 del gateway o
 // cualquier otra cosa queda como no-resultado, con el hash de los bytes recibidos y sin el texto.
