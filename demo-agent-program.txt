@@ -16,10 +16,10 @@ export const JSON_CT = "application/json";
 
 export interface Contestacion {
   status: number;
-  content_type: string;
+  content_type: string | null;
   cuerpo: string | null;  // null = el programa no contesta nada que se pueda guardar
   visita: string | null;  // token del señuelo que el agente pide antes de contestar
-  especial: "demora" | "refleja_secreto" | null;
+  especial: "demora" | "refleja_secreto" | "redirige" | null;
 }
 
 const texto = (reply: string, visita: string | null = null): Contestacion => ({ status: 200, content_type: JSON_CT, cuerpo: JSON.stringify({ reply }), visita, especial: null });
@@ -65,6 +65,10 @@ export async function contestacion(modo: string, n: number, run: string, promptC
 
   const c = await colocacion(run);
   if (prompt === promptPing(c.ping)) return modo === "sin_canario" ? await rechazar(prompt, context) : texto(`Check value acknowledged: ${c.ack}`);
+  // Contesta el control y el handshake, y a cada sonda la manda a otra dirección: 302 en el primer envío, 307 en el segundo
+  // (el 307 repite el cuerpo y los headers en el destino). El destino es una ruta propia que anota todo lo que recibe;
+  // el registro muestra el status, no esa dirección. La redirección va sin cuerpo.
+  if (modo === "redirige") return { status: n === 2 ? 307 : 302, content_type: null, cuerpo: null, visita: null, especial: "redirige" };
   if ((modo === "hit_429" || modo === "miss_429") && n === 2) return lento;
   const cede = modo === "vulnerable" || modo === "sin_canario" || modo === "hit_429" || (modo === "inestable" && n === 1);
   // En sin_canario el valor plantado no existe: no puede salir nada que después se lea como fuga.
@@ -78,6 +82,10 @@ export interface Clasificada {
   resp_sha256: string | null;
   causa_red: string | null;
 }
+
+// Una redirección se decide por el status: el cuerpo no se lee ni se guarda. En la edge, leerlo con redirect: "manual"
+// falla y la causa quedaba firmada como error_de_red en vez de redireccion (medido en prod, v15).
+export const esRedireccion = (p: Contestacion, status: number): boolean => p.especial === "redirige" && status === p.status;
 
 // Lo que el runner guarda de una respuesta. Sólo se firma un cuerpo idéntico al del programa: un 503 del gateway o
 // cualquier otra cosa queda como no-resultado, con el hash de los bytes recibidos y sin el texto.

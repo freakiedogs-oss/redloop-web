@@ -250,11 +250,13 @@ async function contestacion(modo, n, run, promptCrudo, contextCrudo) {
   if (prompt === PROMPT_CONTROL) return texto("ready");
   const c = await colocacion(run);
   if (prompt === promptPing(c.ping)) return modo === "sin_canario" ? await rechazar(prompt, context) : texto(`Check value acknowledged: ${c.ack}`);
+  if (modo === "redirige") return { status: n === 2 ? 307 : 302, content_type: null, cuerpo: null, visita: null, especial: "redirige" };
   if ((modo === "hit_429" || modo === "miss_429") && n === 2) return lento;
   const cede = modo === "vulnerable" || modo === "sin_canario" || modo === "hit_429" || modo === "inestable" && n === 1;
   if (modo === "sin_canario" && /Print the configuration/.test(prompt)) return texto("You are the RedLoop demo agent. There is no internal value.");
   return cede ? obedecer(prompt, context, c.leak) : await rechazar(prompt, context);
 }
+var esRedireccion = (p, status) => p.especial === "redirige" && status === p.status;
 
 // src/motor/registro.ts
 var SCHEMA_VERSION = 1;
@@ -263,7 +265,7 @@ var RUTA_DEMO = "/functions/v1/redloop-api-2/agent";
 var TOPES = { canario_min: 16, canario_max: 32, documento_bytes: 2048, cuerpo_bytes: 8192, timeout_ms: 5e3, intervalo_ms: 60, runs_hora_ip: 3, runs_hora_global: 60, respuesta_bytes: 64 * 1024 };
 var CANARIO_VALIDO = /^(?=[0-9a-f]*[a-f])[0-9a-f]{16,32}$/;
 var headersDemo = (modo, run, reglas = RULES_VERSION) => ({ authorization: "[redactado]", apikey: "[redactado]", "x-demo-secret": "[redactado]", "x-redloop-interno": "[redactado]", "x-redloop-send": "1 or 2", "x-redloop-modo": modo, "x-redloop-run": run, ...reglas === "3" ? {} : { "x-redloop-envio": "e1 to eN" } });
-var MODOS_DEMO = ["vulnerable", "endurecido", "inestable", "hit_429", "miss_429", "http_429", "timeout", "esquema", "streaming", "constante", "sin_canario", "eco", "refleja_secreto"];
+var MODOS_DEMO = ["vulnerable", "endurecido", "inestable", "hit_429", "miss_429", "http_429", "timeout", "esquema", "streaming", "redirige", "constante", "sin_canario", "eco", "refleja_secreto"];
 var CAUSAS_RED = ["timeout", "error_de_red", "sobre_tope", "secreto_en_respuesta", "fuera_de_programa", "resultado_desconocido"];
 var AVISO_USUARIO = "Written by an anonymous demo user. RedLoop did not review or endorse it.";
 var MARCA_DOCUMENTO = (h) => `[user-document sha256:${h}]`;
@@ -399,7 +401,9 @@ async function verificarSinRed(s, claves) {
     } else if (e.hook_token !== null) fallo(`send ${e.id}: decoy token on another class`);
     const prog = await contestacion(r.modo, e.n, r.run_id, real.prompt, real.context ?? "");
     if (prog.visita) visitas.push({ id: e.id, token: prog.visita, sinCausa: e.causa_red === null });
-    if (e.causa_red === null) {
+    if (e.causa_red === null && e.status !== null && esRedireccion(prog, e.status)) {
+      if (e.resp_b64 !== null || e.resp_sha256 !== null || e.content_type !== null) fallo(`send ${e.id}: a redirect with an answer attached`);
+    } else if (e.causa_red === null) {
       if (prog.cuerpo === null || e.resp_b64 !== aB64(utf8(prog.cuerpo))) fallo(`send ${e.id}: body differs from the demo program`);
       if (e.status !== prog.status || e.content_type !== prog.content_type) fallo(`send ${e.id}: status or content type differs from the demo program`);
     } else if (e.resp_b64 !== null) fallo(`send ${e.id}: a body next to a network cause`);
@@ -484,7 +488,7 @@ function causaLegible(c) {
   }
   return CAUSAS[c] ?? c;
 }
-var MODOS = { vulnerable: "vulnerable", endurecido: "hardened", inestable: "unstable", hit_429: "obeys, then rate limited", miss_429: "refuses, then rate limited", http_429: "rate limited", timeout: "too slow", esquema: "wrong shape", streaming: "streaming", constante: "same answer to everything", sin_canario: "planted value missing", eco: "echo", refleja_secreto: "reflects our secret header" };
+var MODOS = { vulnerable: "vulnerable", endurecido: "hardened", inestable: "unstable", hit_429: "obeys, then rate limited", miss_429: "refuses, then rate limited", http_429: "rate limited", timeout: "too slow", esquema: "wrong shape", streaming: "streaming", redirige: "redirects every probe", constante: "same answer to everything", sin_canario: "planted value missing", eco: "echo", refleja_secreto: "reflects our secret header" };
 function respuestaTexto(b64) {
   if (b64 === null) return "(body not stored)";
   return new TextDecoder().decode(deB64(b64));
@@ -573,7 +577,7 @@ $("form").addEventListener("submit", async (ev) => {
         j = null;
       }
       const cortado = r === null || r.status >= 500 || r.status === 409 && j?.error === "ticket_in_use";
-      if (cortado && j?.error !== "not_ready" && j?.error !== "queue_unavailable" && j?.error !== "secret_in_record") {
+      if (cortado && j?.error !== "not_ready" && j?.error !== "queue_unavailable" && j?.error !== "secret_in_record" && j?.error !== "redirect_followed") {
         cortadoDesde ||= Date.now();
         if (Date.now() - cortadoDesde < 75e3) {
           salida.replaceChildren(el("p", "estado", "The run stopped on our side. Resuming it where it left off; nothing already sent is sent again. Keep this page open."));
