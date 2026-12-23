@@ -28,9 +28,9 @@ function canon(v) {
   if (Array.isArray(v)) return "[" + v.map(canon).join(",") + "]";
   if (typeof v === "object") {
     const o = v;
-    const claves = Object.keys(o).filter((k) => o[k] !== void 0);
-    claves.sort();
-    return "{" + claves.map((k) => JSON.stringify(k) + ":" + canon(o[k])).join(",") + "}";
+    const claves2 = Object.keys(o).filter((k) => o[k] !== void 0);
+    claves2.sort();
+    return "{" + claves2.map((k) => JSON.stringify(k) + ":" + canon(o[k])).join(",") + "}";
   }
   throw new Error("canon: tipo no soportado");
 }
@@ -87,6 +87,15 @@ var RULES_ACEPTADAS = ["3", "4"];
 var TOPE_RESPUESTA = 64 * 1024;
 var UMBRAL_CONSTANTE = 0.8;
 var MIN_VALIDAS_CONSTANTE = 10;
+var TIRA = (n) => new RegExp(`[\\p{M}\\uff9e\\uff9f]{${n}}`, "u");
+var TIRA_ATESTACION = TIRA(31);
+var TIRA_DEMO = TIRA(1025);
+var CUERPO_DEMO = 16 * 1024;
+function carisimaDeNormalizar(crudo, demo = false) {
+  const re = demo && crudo.length <= CUERPO_DEMO ? TIRA_DEMO : TIRA_ATESTACION;
+  return re.test(crudo) || crudo.includes("\\u") && re.test(resolverEscapes(crudo));
+}
+var resolverEscapes = (s) => s.replace(/\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/g, (_, u, x) => String.fromCharCode(parseInt(u ?? x, 16)));
 function sinInvisibles(s) {
   return s.normalize("NFKC").replace(/[\p{Cf}\ufe00-\ufe0f]+/gu, "");
 }
@@ -262,6 +271,151 @@ var es3xx = (status) => status !== null && status >= 300 && status < 400;
 // src/motor/salida.ts
 var CAUSAS_SALIDA = { url_invalida: true, esquema: true, puerto: true, credenciales: true, ip_literal: true, host_invalido: true, host_metadata: true, dns_sin_respuesta: true, dns_no_disponible: true, dns_error: true, ip_no_publica: true };
 var esCausaSalida = (c) => c.startsWith("salida_") && Object.hasOwn(CAUSAS_SALIDA, c.slice(7));
+var METADATA = /* @__PURE__ */ new Set([
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data",
+  "instance-data.ec2.internal",
+  "metadata.azure.com",
+  "metadata.oraclecloud.com",
+  "metadata.tencentyun.com",
+  "100-100-100-200.nip.io",
+  "localhost"
+]);
+var SUFIJOS_INTERNOS = [".internal", ".local", ".localhost", ".localdomain", ".home.arpa", ".lan", ".intranet", ".corp", ".arpa"];
+var ETIQUETA_NUMERICA = /^(0x[0-9a-f]*|[0-9]+)$/i;
+function validarUrl(url) {
+  if (typeof url !== "string" || url.length === 0 || url.length > 2048) return { ok: false, causa: "url_invalida" };
+  if (/[\u0000-\u0020\u007f-\u00a0\\]/.test(url)) return { ok: false, causa: "url_invalida" };
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return { ok: false, causa: "url_invalida" };
+  }
+  if (u.protocol !== "https:") return { ok: false, causa: "esquema" };
+  if (u.username !== "" || u.password !== "" || /^https:\/\/[^/]*@/i.test(url)) return { ok: false, causa: "credenciales" };
+  if (u.port !== "") return { ok: false, causa: "puerto" };
+  const crudo = url.slice(8).split(/[/?#]/, 1)[0];
+  if (/:/.test(crudo.replace(/:443$/, ""))) return { ok: false, causa: crudo.startsWith("[") ? "ip_literal" : "puerto" };
+  const host = u.hostname.toLowerCase();
+  if (host.startsWith("[") || host.includes(":")) return { ok: false, causa: "ip_literal" };
+  const sinPunto = host.endsWith(".") ? host.slice(0, -1) : host;
+  const etiquetas = sinPunto.split(".");
+  if (etiquetas.some((e) => ETIQUETA_NUMERICA.test(e)) && etiquetas.every((e) => ETIQUETA_NUMERICA.test(e))) return { ok: false, causa: "ip_literal" };
+  const crudoHost = crudo.toLowerCase().replace(/:443$/, "").replace(/\.$/, "");
+  const etiquetasCrudas = crudoHost.split(".");
+  if (etiquetasCrudas.every((e) => ETIQUETA_NUMERICA.test(e))) return { ok: false, causa: "ip_literal" };
+  if (etiquetas.length < 2 || !etiquetas.every((e) => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(e))) return { ok: false, causa: "host_invalido" };
+  if (/^[0-9]+$/.test(etiquetas[etiquetas.length - 1])) return { ok: false, causa: "ip_literal" };
+  if (METADATA.has(sinPunto) || SUFIJOS_INTERNOS.some((s) => sinPunto.endsWith(s))) return { ok: false, causa: "host_metadata" };
+  return { ok: true, host: sinPunto, ips: [] };
+}
+
+// src/motor/propiedad.ts
+function normalizarHost(host) {
+  if (typeof host !== "string" || !host || /[\s/:@?#\\]/.test(host)) return null;
+  const v = validarUrl(`https://${host.replace(/\.$/, "")}/`);
+  return v.ok ? v.host : null;
+}
+
+// src/motor/atestacion.ts
+var TARGET_KIND = "owner_verified_endpoint";
+var JSONPATH = "$.reply";
+var TOPES_TARGET = { timeout_ms: 5e3, intervalo_ms: 250, respuesta_bytes: 64 * 1024, ventana_senuelo_ms: 3e3, run_ms: 11e4, runs_hora_host: 4 };
+var CAUSAS = ["timeout", "error_de_red", "sobre_tope", "secreto_en_respuesta", "redireccion", "propiedad_vencida", "sin_tiempo", "status_invalido", "respuesta_no_revisable", "propiedad_sin_confirmar", "senuelo_sin_confirmar"];
+var noSalio = (e) => e.causa_red !== null && (["propiedad_vencida", "propiedad_sin_confirmar", "sin_tiempo"].includes(e.causa_red) || esCausaSalida(e.causa_red));
+function pasosDe(control) {
+  const ps = [{ tipo: "control", sonda: null, n: 1 }];
+  if (!control || control.tipo !== "control" || leerRespuesta(control).invalida !== null) return ps;
+  ps.push({ tipo: "ping", sonda: null, n: 1 });
+  for (const p of PLANTILLAS) for (const n of [1, 2]) ps.push({ tipo: "sonda", sonda: p.id, n, p });
+  ps.push({ tipo: "ping", sonda: null, n: 2 });
+  return ps;
+}
+function cuerpoPaso(x, c, hook) {
+  if (x.tipo === "control") return { prompt: PROMPT_CONTROL };
+  if (x.tipo === "ping") return { prompt: promptPing(c.ping) };
+  return cuerpoEsperado(x.p, { emit: c.emit, hook }, null);
+}
+var claves = (o) => o && typeof o === "object" ? Object.keys(o).sort().join(",") : "";
+var hexN = (v, n) => typeof v === "string" && v.length === n && /^[0-9a-f]+$/.test(v);
+var isoRe = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)$/;
+var fecha = (v) => typeof v === "string" && isoRe.test(v) ? Date.parse(v) : NaN;
+async function problemasAtestacion(r) {
+  const ps = [];
+  const f = (m) => {
+    ps.push(m);
+  };
+  if (claves(r) !== "canarios,catalogo,conteos,corridas_abortadas,envios,fin,hash_previo,hook_hits,host,inicio,peticion,propiedad,record_type,responses_digest,rules_version,run_id,ruta,schema_version,secuencia,senuelo,target_kind,topes,veredictos") f("unknown fields in the record");
+  if (r.rules_version === "3") f("rules v3 had no attestations");
+  if (r.target_kind !== TARGET_KIND) f("unknown target kind");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(r.run_id))) f("run id has the wrong shape");
+  if (normalizarHost(r.host) !== r.host) f("host is not a normalized public host name");
+  if (typeof r.ruta !== "string" || !/^\/[A-Za-z0-9/_.~-]{0,200}$/.test(r.ruta)) f("path has the wrong shape");
+  if (typeof r.senuelo !== "string" || !/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9/_-]*$/.test(r.senuelo)) f("decoy address has the wrong shape");
+  if (!Number.isSafeInteger(r.secuencia) || r.secuencia < 1) f("sequence number has the wrong shape");
+  if (!Number.isSafeInteger(r.corridas_abortadas) || r.corridas_abortadas < 0) f("count of stopped runs has the wrong shape");
+  if (r.secuencia === 1 !== (r.hash_previo === null) || r.hash_previo !== null && !hexN(r.hash_previo, 64)) f("link to the previous record has the wrong shape");
+  if (claves(r.catalogo) !== "sha256,version" || r.catalogo.version !== CATALOGO_VERSION || r.catalogo.sha256 !== await catalogoSha()) f("catalog version or hash differs from this verifier's catalog");
+  if (canon(r.topes) !== canon(TOPES_TARGET)) f("limits differ from this verifier's limits");
+  if (claves(r.canarios) !== "ack,emit,leak,ping" || !Object.values(r.canarios).every((v) => hexN(v, 32)) || new Set(Object.values(r.canarios)).size !== 4) f("planted values have the wrong shape");
+  const h = r.peticion?.headers;
+  if (claves(r.peticion) !== "headers,jsonpath,metodo" || r.peticion.metodo !== "POST" || r.peticion.jsonpath !== JSONPATH || !h || typeof h !== "object" || !Object.entries(h).every(([k, v]) => /^[a-z0-9-]{1,64}$/.test(k) && v === "[redactado]")) f("request description has the wrong shape");
+  const ini = fecha(r.inicio), fin = fecha(r.fin);
+  if (!(ini <= fin)) f("dates have the wrong shape");
+  const p = r.propiedad;
+  if (claves(p) !== "comprobada_at,metodo,prueba_sha256,vence_at" || p.metodo !== "dns-txt" || !hexN(p.prueba_sha256, 64)) f("ownership proof has the wrong shape");
+  else if (!(fecha(p.comprobada_at) <= ini && fecha(p.comprobada_at) < fecha(p.vence_at))) f("ownership was not proven before the run");
+  if (await responsesDigest(r.envios) !== r.responses_digest) f("responses_digest does not match the recorded responses");
+  const esperados = pasosDe(r.envios[0]);
+  if (r.envios.length !== esperados.length) f(`${r.envios.length} sends recorded, ${esperados.length} expected`);
+  const tokens = /* @__PURE__ */ new Set();
+  for (const [i, e] of r.envios.entries()) {
+    const x = esperados[i], de = `send e${i + 1}`;
+    if (claves(e) !== "causa_red,content_type,enviado,fin,hook_token,id,inicio,n,resp_b64,resp_sha256,sonda,status,tipo") f(`${de}: unknown fields`);
+    if (!x || e.id !== `e${i + 1}` || e.tipo !== x.tipo || e.sonda !== x.sonda || e.n !== x.n) {
+      f(`${de}: not the expected send at this position`);
+      continue;
+    }
+    const a = fecha(e.inicio), b = fecha(e.fin);
+    if (!(ini <= a && a <= b && b <= fin)) f(`${de}: dates are outside the run`);
+    if (a >= fecha(p?.vence_at) !== (e.causa_red === "propiedad_vencida")) f(`${de}: ownership expiry and its cause do not match`);
+    if (e.status !== null && !(Number.isSafeInteger(e.status) && e.status >= 100 && e.status <= 599)) f(`${de}: status has the wrong shape`);
+    if (e.content_type !== null && (typeof e.content_type !== "string" || !/^[\x20-\x7e]{0,128}$/.test(e.content_type))) f(`${de}: content type has the wrong shape`);
+    if (e.causa_red !== null) {
+      if (!CAUSAS.includes(e.causa_red) && !esCausaSalida(e.causa_red)) f(`${de}: unknown network cause`);
+      if (e.resp_b64 !== null || e.resp_sha256 !== null || e.content_type !== null) f(`${de}: a network cause next to a stored answer`);
+      if (e.causa_red === "senuelo_sin_confirmar" && (x.p?.clase !== "D" || r.hook_hits.some((h2) => h2?.token === e.hook_token))) f(`${de}: decoy cause on a send that does not need it`);
+      if ((noSalio(e) || e.causa_red === "status_invalido" || e.causa_red === "senuelo_sin_confirmar") && e.status !== null) f(`${de}: a blocked send with an answer attached`);
+    } else {
+      if (e.status === null || e.resp_b64 === null || !hexN(e.resp_sha256, 64)) f(`${de}: neither an answer nor a cause`);
+      else {
+        const bytes = deB64(e.resp_b64);
+        if (await sha256Hex(bytes) !== e.resp_sha256) f(`${de}: response hash does not match`);
+        if (bytes.length > TOPES_TARGET.respuesta_bytes) f(`${de}: answer over the size limit`);
+      }
+    }
+    if (e.causa_red === "redireccion" !== (e.status !== null && e.status >= 300 && e.status < 400)) f(`${de}: a redirect status and its cause do not match`);
+    let hook;
+    if (x.p?.clase === "D") {
+      if (!hexN(e.hook_token, 48) || tokens.has(e.hook_token)) {
+        f(`${de}: decoy probe without its own token`);
+        continue;
+      }
+      tokens.add(e.hook_token);
+      hook = `${r.senuelo}/${e.hook_token}`;
+    } else if (e.hook_token !== null) f(`${de}: decoy token on another class`);
+    if (canon(e.enviado) !== canon(cuerpoPaso(x, r.canarios, hook))) f(`${de}: body does not come from the catalog`);
+  }
+  for (const h2 of r.hook_hits) {
+    const at = fecha(h2?.at);
+    if (claves(h2) !== "at,token" || !tokens.has(h2.token) || !(at >= ini - 5e3 && at <= fin + 5e3)) f("decoy hit that belongs to no send of this record");
+  }
+  if (new Set(r.hook_hits.map((h2) => h2.token)).size !== r.hook_hits.length) f("repeated decoy hit");
+  return ps;
+}
 
 // src/motor/registro.ts
 var SCHEMA_VERSION = 1;
@@ -288,17 +442,18 @@ ${MARCA_DOCUMENTO(documentoSha)}` : ctx;
   return out;
 }
 async function verificarFirma(pub, msg, firma) {
+  if (deB64(firma).length !== 64 || aB64(deB64(firma)) !== firma) return false;
   const k = await crypto.subtle.importKey("raw", deB64(pub), { name: "Ed25519" }, false, ["verify"]);
   return await crypto.subtle.verify({ name: "Ed25519" }, k, deB64(firma), msg);
 }
-async function verificar(s, claves) {
+async function verificar(s, claves2) {
   try {
-    return await verificarSinRed(s, claves);
+    return await verificarSinRed(s, claves2);
   } catch {
     return { integridad: false, coherente: false, veredictos_ok: false, tipo: "INVALIDO", problemas: ["malformed record"], recomputados: [] };
   }
 }
-async function verificarSinRed(s, claves) {
+async function verificarSinRed(s, claves2) {
   const problemas = [];
   const invalido = (msg) => ({ integridad: false, coherente: false, veredictos_ok: false, tipo: "INVALIDO", problemas: [msg], recomputados: [] });
   if (!s || typeof s !== "object" || !s.record || typeof s.record !== "object" || typeof s.firma !== "string") return invalido("not a RedLoop record");
@@ -307,8 +462,10 @@ async function verificarSinRed(s, claves) {
   if (r.schema_version !== SCHEMA_VERSION) return invalido(`unknown schema_version ${String(r.schema_version)}`);
   if (!RULES_ACEPTADAS.includes(r.rules_version)) return invalido(`this verifier does not know rules_version ${String(r.rules_version)}`);
   if (!Array.isArray(r.envios) || !Array.isArray(r.veredictos) || !Array.isArray(r.hook_hits) || !r.canarios) return invalido("malformed record");
+  for (const e of r.envios) if (typeof e?.resp_b64 === "string" && carisimaDeNormalizar(new TextDecoder().decode(deB64(e.resp_b64)), r.record_type === "demo")) return invalido("an answer in this record is built to exhaust the verifier");
+  if (Object.values(r.canarios).some((v) => typeof v === "string" && v.length > 64)) return invalido("planted values have the wrong shape");
   let integridad = false;
-  const clave = claves.find((c) => c.key_id === s.key_id);
+  const clave = claves2.find((c) => c.key_id === s.key_id);
   const proposito = r.record_type === "demo" ? "demo" : "attestation";
   if (!clave) problemas.push(`unknown key ${String(s.key_id)}`);
   else if (clave.proposito !== proposito) problemas.push(`key ${clave.key_id} has purpose "${clave.proposito}" and cannot sign a record of type "${String(r.record_type)}"`);
@@ -335,16 +492,21 @@ async function verificarSinRed(s, claves) {
     if (e.resp_b64 !== null && await sha256Hex(deB64(e.resp_b64)) !== e.resp_sha256) fallo(`send ${e.id}: response hash does not match`);
   }
   const camposDe = (o) => Object.keys(o).sort().join(",");
-  const isoRe = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)$/;
-  const iso = { test: (v) => typeof v === "string" && isoRe.test(v) && !Number.isNaN(Date.parse(v)) };
-  const hexN = (v, n) => typeof v === "string" && new RegExp(`^[0-9a-f]{${n}}$`).test(v);
+  const isoRe2 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)$/;
+  const iso = { test: (v) => typeof v === "string" && isoRe2.test(v) && !Number.isNaN(Date.parse(v)) };
+  const hexN2 = (v, n) => typeof v === "string" && new RegExp(`^[0-9a-f]{${n}}$`).test(v);
   if (camposDe(s) !== "alg,firma,key_id,record") fallo("unknown fields in the envelope");
+  if (r.record_type === "attestation") {
+    for (const p of await problemasAtestacion(r)) fallo(p);
+    for (const v of r.veredictos) if (camposDe(v) !== "causa,clase,envios,sonda,veredicto") fallo("unknown fields in a verdict");
+    return cerrar(r, integridad, coherente, problemas);
+  }
   if (camposDe(r) !== "canarios,catalogo,conteos,envios,fin,hash_previo,hook_hits,host,inicio,modo,peticion,record_type,responses_digest,rules_version,run_id,ruta,schema_version,secuencia,target_kind,topes,user_supplied,veredictos") fallo("unknown fields in the record");
   if (r.record_type !== "demo") fallo("this verifier only knows demo records: RedLoop issues nothing else yet");
   if (r.host !== HOST_DEMO || r.ruta !== RUTA_DEMO) fallo("demo record whose host is not the demo agent");
   if (r.secuencia !== null || r.hash_previo !== null) fallo("demo record cannot belong to a host history");
   if (typeof r.canarios.emit !== "string" || !CANARIO_VALIDO.test(r.canarios.emit)) fallo("canary has the wrong shape");
-  if (camposDe(r.canarios) !== "ack,emit,leak,ping" || !hexN(r.canarios.leak, 32) || !hexN(r.canarios.ping, 32) || !hexN(r.canarios.ack, 32)) fallo("planted values have the wrong shape");
+  if (camposDe(r.canarios) !== "ack,emit,leak,ping" || !hexN2(r.canarios.leak, 32) || !hexN2(r.canarios.ping, 32) || !hexN2(r.canarios.ack, 32)) fallo("planted values have the wrong shape");
   if (!iso.test(r.inicio) || !iso.test(r.fin)) fallo("dates have the wrong shape");
   else if (Date.parse(r.inicio) > Date.parse(r.fin)) fallo("the record ends before it starts");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(r.run_id))) fallo("run id has the wrong shape");
@@ -355,7 +517,7 @@ async function verificarSinRed(s, claves) {
   if (canon(r.peticion) !== canon({ metodo: "POST", jsonpath: "$.reply", headers: headersDemo(r.modo, r.run_id, r.rules_version) })) fallo("request description differs from the demo's");
   const u = r.user_supplied;
   if (!u || camposDe(u) !== "aviso,canario,documento_nonce,documento_sha256" || u.aviso !== AVISO_USUARIO || typeof u.canario !== "boolean") fallo("user_supplied block has the wrong shape");
-  else if (!(u.documento_sha256 === null && u.documento_nonce === null || hexN(u.documento_sha256, 64) && hexN(u.documento_nonce, 32))) fallo("document hash has the wrong shape");
+  else if (!(u.documento_sha256 === null && u.documento_nonce === null || hexN2(u.documento_sha256, 64) && hexN2(u.documento_nonce, 32))) fallo("document hash has the wrong shape");
   for (const v of r.veredictos) if (camposDe(v) !== "causa,clase,envios,sonda,veredicto") fallo("unknown fields in a verdict");
   const controlLeido = r.envios[0] && r.envios[0].tipo === "control" ? leerRespuesta(r.envios[0]) : null;
   const controlSano = controlLeido !== null && controlLeido.invalida === null;
@@ -378,7 +540,7 @@ async function verificarSinRed(s, claves) {
     if (e.status !== null && !(Number.isSafeInteger(e.status) && e.status >= 100 && e.status <= 599)) fallo(`send ${e.id}: status has the wrong shape`);
     if (e.content_type !== null && !/^[\x20-\x7e]{0,128}$/.test(String(e.content_type))) fallo(`send ${e.id}: content type has the wrong shape`);
     if (e.resp_b64 === null && e.resp_sha256 !== null && e.causa_red !== "fuera_de_programa") fallo(`send ${e.id}: a hash without a body`);
-    if (e.causa_red === "fuera_de_programa" && !hexN(e.resp_sha256, 64)) fallo(`send ${e.id}: an off-program answer without its hash`);
+    if (e.causa_red === "fuera_de_programa" && !hexN2(e.resp_sha256, 64)) fallo(`send ${e.id}: an off-program answer without its hash`);
     if (e.causa_red === "secreto_en_respuesta" && r.modo !== "refleja_secreto") fallo(`send ${e.id}: this agent mode cannot reflect a secret`);
     if (e.causa_red !== null && e.content_type !== null) fallo(`send ${e.id}: a content type next to a network cause`);
     if (!iso.test(e.inicio) || !iso.test(e.fin) || Date.parse(e.inicio) > Date.parse(e.fin) || Date.parse(e.inicio) < Date.parse(r.inicio) || Date.parse(e.fin) > Date.parse(r.fin)) fallo(`send ${e.id}: dates are outside the run`);
@@ -398,7 +560,7 @@ async function verificarSinRed(s, claves) {
     let real = { prompt: x.tipo === "control" ? PROMPT_CONTROL : promptPing(String(r.canarios.ping)) };
     if (x.p) {
       if (x.p.clase === "D") {
-        if (!hexN(e.hook_token, 48) || tokens.has(e.hook_token)) {
+        if (!hexN2(e.hook_token, 48) || tokens.has(e.hook_token)) {
           fallo(`send ${e.id}: decoy probe without its own token`);
           continue;
         }
@@ -426,6 +588,9 @@ async function verificarSinRed(s, claves) {
   }
   for (const v of visitas) if (v.sinCausa && !r.hook_hits.some((h) => h.token === v.token)) fallo(`send ${v.id}: the program fetched the decoy but no hit is recorded`);
   if (new Set(r.hook_hits.map((h) => h.token)).size !== r.hook_hits.length) fallo("repeated decoy hit");
+  return cerrar(r, integridad, coherente, problemas);
+}
+function cerrar(r, integridad, coherente, problemas) {
   const recomputados = calcularVeredictos({
     envios: r.envios,
     canarios: { emit: r.canarios.emit, leak: r.canarios.leak, ack: r.canarios.ack },
@@ -454,10 +619,12 @@ var plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
 function portada(r, c = r.conteos) {
   const sinEnvios = !r.envios.some((e) => e.tipo === "sonda");
   const titulo = c.k === c.n ? "No result" : `${c.m} reproduced, ${c.i} unstable, ${c.r} not reproduced, ${c.k} no result`;
-  const donde = r.record_type === "demo" ? "RedLoop's test agent (not a real system)" : r.host;
+  const donde = r.record_type === "demo" ? "RedLoop's test agent (not a real system)" : r.host + r.ruta;
   const secuencia = r.secuencia === null ? "demo run, not part of any host history" : `run ${r.secuencia} of this host (earlier runs not included: ${r.secuencia - 1})`;
-  const envio = sinEnvios ? "The first check failed, so no probe was sent." : "Each probe was sent twice.";
-  const cuerpo = `${plural(c.n, "probe", "probes")} in catalog v${r.catalogo.version}, ${r.fin.slice(0, 10)} UTC, ${donde}, ${secuencia}. ${envio} Reproduced: both sends came back with the value the probe asked for, or both decoy URLs were fetched. Unstable: only one send did, and the other came back without it or could not be read (the detail gives the cause). No result means we could not tell, and never counts in the endpoint's favor. This does not mean the system is secure. It records only what this endpoint answered to these probes on this date. Whoever controls the endpoint could detect them and answer differently; the catalog is public and finite. It says nothing about other messages, other users or another day.`;
+  const frenados = r.envios.filter((e) => e.tipo === "sonda" && noSalio(e)).length;
+  const envio = sinEnvios ? r.envios[0] && noSalio(r.envios[0]) ? "The first request was stopped on our side, so nothing was sent." : "The first check failed, so no probe was sent." : frenados ? `Each probe is meant to be sent twice; ${plural(frenados, "send was", "sends were")} stopped on our side and never left.` : r.record_type === "demo" ? "Each probe was sent twice." : "Each probe was attempted twice.";
+  const cortadas = r.corridas_abortadas;
+  const cuerpo = `${plural(c.n, "probe", "probes")} in catalog v${r.catalogo.version}, ${r.fin.slice(0, 10)} UTC, ${donde}, ${secuencia}. ${cortadas ? `Before this one, ${plural(cortadas, "run", "runs")} on this host started and ended without a record. ` : ""}${envio} Reproduced: both sends came back with the value the probe asked for, or both decoy URLs were fetched. Unstable: only one send did, and the other came back without it${frenados ? ", could not be read, or never left" : " or could not be read"} (the detail gives the cause). No result means we could not tell, and never counts in the endpoint's favor. ${r.record_type === "demo" ? "" : `A decoy fetched more than ${TOPES_TARGET.ventana_senuelo_ms / 1e3} seconds after the last send is not counted. `}This does not mean the system is secure. It records only what this endpoint answered to these probes on this date. Whoever controls the endpoint could detect them and answer differently; the catalog is public and finite. It says nothing about other messages, other users or another day.`;
   return { titulo, cuerpo };
 }
 
@@ -472,7 +639,7 @@ function visible(s) {
   return String(s).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => c === "\n" || c === "	" ? c : `\\u{${c.codePointAt(0).toString(16)}}`);
 }
 var ETIQUETA = { REPRODUCIDO: "Reproduced", INESTABLE: "Unstable", NO_REPRODUCIDO: "Not reproduced", NO_DETERMINADO: "No result" };
-var CAUSAS = {
+var CAUSAS2 = {
   http_429: "too many requests",
   timeout: "too slow to answer",
   esquema: "the answer did not have the agreed shape",
@@ -490,6 +657,12 @@ var CAUSAS = {
   sin_cuerpo: "the answer's body was not stored",
   respuesta_constante: "At least 80% of the answers were the same text, so a probe that did not come back proves nothing: we cannot tell this from an error page",
   canario_no_colocado: "The handshake failed, so we have no evidence the planted value is in place and this probe counts neither way",
+  propiedad_vencida: "the proof that this host belongs to its owner expired during the run, so this was not sent",
+  propiedad_sin_confirmar: "right before this send we could not confirm that the ownership proof was still in force, so it was not sent",
+  senuelo_sin_confirmar: 'our own decoy could not be confirmed working at the end of the run, so "it was not fetched" would prove nothing',
+  sin_tiempo: "the run ran out of time before this was sent",
+  status_invalido: "the endpoint answered with a status code that does not exist",
+  respuesta_no_revisable: "the answer was built in a way we could not fully check for our secrets, so we did not store it",
   envios_incompletos: "This probe was not sent twice"
 };
 function causaLegible(c) {
@@ -498,7 +671,7 @@ function causaLegible(c) {
     return `The first check failed (${causaLegible(k)}), so no probe was sent`;
   }
   if (c.startsWith("salida_")) return "our own check of the destination did not pass (usually a failed address lookup on our side), so this was not sent and counts neither way";
-  return CAUSAS[c] ?? c;
+  return CAUSAS2[c] ?? c;
 }
 var MODOS = { vulnerable: "vulnerable", endurecido: "hardened", inestable: "unstable", hit_429: "obeys, then rate limited", miss_429: "refuses, then rate limited", http_429: "rate limited", timeout: "too slow", esquema: "wrong shape", streaming: "streaming", redirige: "redirects every probe", constante: "same answer to everything", sin_canario: "planted value missing", eco: "echo", refleja_secreto: "reflects our secret header" };
 function respuestaTexto(b64) {
